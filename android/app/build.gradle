@@ -127,7 +127,7 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     
     // JSON Processing
-    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'com.google.code.gson:gson:2.14.0'
     
     // MediaPipe for on-device LLM inference (TPU/GPU)
     // Version 0.10.14+ includes improved Pixel TPU support
@@ -148,7 +148,7 @@ dependencies {
     
     // ONNX Runtime for real semantic embeddings (ToolNeuron integration)
     // Supports all-MiniLM-L6-v2 model for 384-dim semantic embeddings
-    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.16.0'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.30.0'
     
     // Document Processing Libraries (ToolNeuron integration)
     // PDF parsing
