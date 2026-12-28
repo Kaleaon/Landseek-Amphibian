@@ -124,7 +124,7 @@ dependencies {
     implementation 'androidx.navigation:navigation-compose:2.7.6'
     
     // WebSocket Client (for bridge communication)
-    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.squareup.okhttp3:okhttp:5.5.1'
     
     // JSON Processing
     implementation 'com.google.code.gson:gson:2.14.0'
