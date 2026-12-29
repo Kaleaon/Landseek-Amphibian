@@ -1,10 +1,8 @@
 #!/bin/bash
-# Note: Not using 'set -e' because this script intentionally handles download/extraction
-# failures by creating a placeholder binary. The script should continue executing after
-# these failures rather than exit immediately, allowing the build to proceed.
+set -e
 
 # Configuration
-NODE_VERSION="v22.12.0"
+NODE_VERSION="v18.19.0"
 ARCH="arm64"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -17,16 +15,12 @@ echo "Architecture: $ARCH"
 echo "Target: $TARGET_DIR"
 echo ""
 
-# Create target directory
-mkdir -p "$TARGET_DIR"
-
-# Function to create placeholder binary
 create_placeholder() {
     cat > "$TARGET_DIR/node" << 'EOF'
 #!/system/bin/sh
 # Placeholder Node.js binary
 # Replace this with a real aarch64-linux-android Node.js binary
-# 
+#
 # Options:
 # 1. Download from nodejs-mobile project
 # 2. Build from source using Android NDK
@@ -38,6 +32,9 @@ exit 1
 EOF
     chmod +x "$TARGET_DIR/node"
 }
+
+# Create target directory
+mkdir -p "$TARGET_DIR"
 
 # Check if we're on a system that can build for Android
 if command -v ndk-build &> /dev/null; then
@@ -52,41 +49,34 @@ echo "📥 Downloading Node.js for Android ARM64..."
 echo "   Source: nodejs-mobile project"
 echo ""
 
-DOWNLOAD_URL="https://github.com/nicknisi/nodejs-mobile/releases/download/v18.19.0/nodejs-mobile-v18.19.0-android-arm64.tar.gz"
+DOWNLOAD_URL="https://github.com/nicknisi/nodejs-mobile/releases/download/${NODE_VERSION}/nodejs-mobile-${NODE_VERSION}-android-arm64.tar.gz"
 TEMP_DIR=$(mktemp -d)
 
 # Try to download, fall back to placeholder if network unavailable
-HTTP_CODE=$(curl -L --connect-timeout 10 -w "%{http_code}" -o "$TEMP_DIR/node.tar.gz" "$DOWNLOAD_URL" 2>/dev/null)
-
-if [ "$HTTP_CODE" = "200" ] && [ -f "$TEMP_DIR/node.tar.gz" ]; then
-    # Verify it's actually a gzip file before trying to extract
-    if file "$TEMP_DIR/node.tar.gz" | grep -q "gzip compressed data"; then
-        echo "✅ Download complete. Extracting..."
-        if tar -xzf "$TEMP_DIR/node.tar.gz" -C "$TEMP_DIR" 2>/dev/null; then
-            # Find and copy the node binary
-            NODE_BIN=$(find "$TEMP_DIR" -name "node" -type f | head -1)
-            if [ -n "$NODE_BIN" ]; then
-                cp "$NODE_BIN" "$TARGET_DIR/node"
-                chmod +x "$TARGET_DIR/node"
-                echo "✅ Node.js binary installed at $TARGET_DIR/node"
-            else
-                echo "⚠️  Could not find node binary in archive"
-                create_placeholder
-            fi
+# Use -f to fail on HTTP errors (like 404)
+if curl -f -L --connect-timeout 10 -o "$TEMP_DIR/node.tar.gz" "$DOWNLOAD_URL" 2>/dev/null; then
+    echo "✅ Download complete. Extracting..."
+    if tar -xzf "$TEMP_DIR/node.tar.gz" -C "$TEMP_DIR" 2>/dev/null; then
+        # Find and copy the node binary
+        NODE_BIN=$(find "$TEMP_DIR" -name "node" -type f | head -1)
+        if [ -n "$NODE_BIN" ]; then
+            cp "$NODE_BIN" "$TARGET_DIR/node"
+            chmod +x "$TARGET_DIR/node"
+            echo "✅ Node.js binary installed at $TARGET_DIR/node"
         else
-            echo "⚠️  Failed to extract archive"
+            echo "⚠️  Could not find node binary in archive"
             create_placeholder
         fi
     else
-        echo "⚠️  Downloaded file is not a valid gzip archive (HTTP $HTTP_CODE)"
+        echo "⚠️  Failed to extract archive (possibly invalid or corrupted)"
+        echo "   Creating placeholder for development..."
         create_placeholder
     fi
     
     rm -rf "$TEMP_DIR"
 else
-    echo "⚠️  Could not download Node.js binary (HTTP $HTTP_CODE)"
+    echo "⚠️  Could not download Node.js binary (network issue or unavailable)"
     echo "   Creating placeholder for development..."
-    rm -rf "$TEMP_DIR"
     create_placeholder
 fi
 
@@ -110,4 +100,3 @@ echo ""
 echo "Next steps:"
 echo "  1. Run ./scripts/bundle_bridge.sh to package the bridge code"
 echo "  2. Run cd android && ./gradlew assembleDebug to build the APK"
-

@@ -1,13 +1,34 @@
 # Node.js
 bridge/node_modules/
+desktop/node_modules/
 node_modules/
+
+# Test coverage artifacts
+bridge/coverage/
+coverage/
+
+# Package lock (use npm ci for consistent builds)
+bridge/package-lock.json
+desktop/package-lock.json
+
+# Data directory (created at runtime)
+data/
+
+# Built binaries
+desktop/dist/
+
+# Amphibian user state
+.amphibian/
+
+# JDK downloaded during build
+.jdk/
 
 # Android Build
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
-android/gradle/wrapper/gradle-wrapper.jar
+
 *.apk
 *.aab
 *.jks
