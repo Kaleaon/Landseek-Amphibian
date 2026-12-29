@@ -4,7 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -21,14 +24,36 @@ import java.util.concurrent.TimeUnit
 import com.landseek.amphibian.tools.AndroidToolManager
 
 /**
- * AmphibianCoreService
+ * AmphibianCoreService (ToolNeuron + MediaPipe + OpenClaw Integration)
  *
  * This Foreground Service is responsible for:
  * 1. Extracting the Node.js runtime from assets (if needed).
  * 2. Spawning the Node.js process ("The Brain").
  * 3. Maintaining the WebSocket bridge to the local Node server.
  * 4. Handling Android tool callbacks from the Agent.
- * 5. Managing on-device AI via TPU/MediaPipe.
+ * 5. Managing on-device AI via TPU/MediaPipe with Pixel 10 optimization.
+ * 6. Text-to-Speech for voice output (ToolNeuron pattern)
+ * 7. Document parsing for RAG (PDF, Word, Excel)
+ * 8. Vision tasks (Object Detection, Face Detection, Hand Tracking)
+ * 9. **Optimized AI Model Sets with full OpenClaw integration**
+ * 
+ * TPU Support:
+ * - Pixel 10: Tensor G5 with INT4 quantization (Best)
+ * - Pixel 9: Tensor G4 with INT4 quantization
+ * - Pixel 8: Tensor G3 TPU
+ * - Pixel 7: Tensor G2 TPU
+ * - Pixel 6: Tensor G1 TPU
+ * - Other: GPU/CPU fallback
+ * 
+ * Model Sets:
+ * - FLAGSHIP_FULL: Maximum capability for Pixel 10
+ * - HIGH_PERFORMANCE: Optimized for Pixel 8-9
+ * - BALANCED: Mid-range devices
+ * - EFFICIENCY: Battery-optimized for lower-end
+ * - DISTRIBUTED: OpenClaw collective inference
+ * 
+ * @see https://github.com/Siddhesh2377/ToolNeuron
+ * @see https://github.com/google-ai-edge/mediapipe
  */
 class AmphibianCoreService : Service() {
 
@@ -36,10 +61,23 @@ class AmphibianCoreService : Service() {
     private var nodeProcess: Process? = null
     private var webSocket: WebSocket? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val binder = LocalBinder()
     
-    // Tool Manager for native Android capabilities
+    // Core Services
     private lateinit var toolManager: AndroidToolManager
     private lateinit var llmService: LocalLLMService
+    private lateinit var tpuService: TPUCapabilityService
+    private lateinit var ragService: LocalRAGService
+    
+    // ToolNeuron Integration Services
+    private lateinit var ttsService: TTSService
+    private lateinit var documentParser: DocumentParserService
+    
+    // MediaPipe Integration Services
+    private lateinit var visionService: MediaPipeVisionService
+    
+    // Optimized Model Set Management
+    private lateinit var modelSetManager: ModelSetManager
 
     // Event Stream
     private val _messageFlow = MutableSharedFlow<String>(replay = 0)
@@ -71,9 +109,30 @@ class AmphibianCoreService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        toolManager = AndroidToolManager(this)
+        
+        // Initialize core services
+        tpuService = TPUCapabilityService(this)
         llmService = LocalLLMService(this)
+        ragService = LocalRAGService(this)
+        
+        // Initialize ToolNeuron integration services
+        ttsService = TTSService(this)
+        documentParser = DocumentParserService(this)
+        
+        // Initialize MediaPipe vision service
+        visionService = MediaPipeVisionService(this)
+        
+        // Initialize Model Set Manager for optimized AI model loading
+        modelSetManager = ModelSetManager(this, llmService)
+
+        // Initialize Tool Manager
+        toolManager = AndroidToolManager(this, llmService, ragService, modelSetManager)
+        
         createNotificationChannel()
+        
+        // Log TPU capabilities on startup
+        val caps = tpuService.detectCapabilities()
+        Log.i(TAG, "🦎 Amphibian Core created with ${caps.recommendedBackend} backend")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -84,20 +143,78 @@ class AmphibianCoreService : Service() {
         
         scope.launch {
             try {
-                // Initialize LLM in parallel with runtime setup
-                val llmJob = async { llmService.initialize() }
+                // Get TPU capabilities
+                val caps = tpuService.detectCapabilities()
+                val backendName = when (caps.recommendedBackend) {
+                    TPUCapabilityService.AccelerationBackend.TPU -> 
+                        "Tensor G${caps.tensorGeneration} TPU"
+                    TPUCapabilityService.AccelerationBackend.GPU -> "GPU"
+                    TPUCapabilityService.AccelerationBackend.NNAPI -> "NNAPI"
+                    TPUCapabilityService.AccelerationBackend.CPU -> "CPU"
+                }
+                
+                updateNotification("Initializing $backendName...")
+                
+                // Initialize all services in parallel
+                val llmJob: Deferred<Boolean> = async { llmService.initialize() }
+                val ragJob: Deferred<Boolean> = async { ragService.initialize() }
+                val ttsJob: Deferred<Boolean> = async { ttsService.initialize() }
+                val docJob: Deferred<Boolean> = async { documentParser.initialize() }
+                val visionJob: Deferred<Boolean> = async { visionService.initialize() }
+                val modelSetJob: Deferred<Boolean> = async { modelSetManager.initialize() }
                 
                 bootstrapRuntime()
                 startNodeProcess()
                 
-                // Wait for LLM init
+                // Wait for all services
                 val llmReady = llmJob.await()
-                Log.d(TAG, "Local LLM ready: $llmReady")
+                val ragReady = ragJob.await()
+                val ttsReady = ttsJob.await()
+                val docReady = docJob.await()
+                val visionReady = visionJob.await()
+                val modelSetReady = modelSetJob.await()
                 
-                delay(2000) // Give Node time to start
-                connectBridge()
+                // Log service status
+                val servicesReady = listOf(
+                    "LLM" to llmReady,
+                    "RAG" to ragReady,
+                    "TTS" to ttsReady,
+                    "Documents" to docReady,
+                    "Vision" to visionReady,
+                    "ModelSets" to modelSetReady
+                )
                 
-                updateNotification("Agent Ready 🦎")
+                val readyCount = servicesReady.count { it.second }
+                val totalCount = servicesReady.size
+                
+                // Get model set info
+                val modelSetName = modelSetManager.currentModelSet.value?.name ?: "None"
+                val openClawEnabled = modelSetManager.getOpenClawConfig()?.enableDistributedInference ?: false
+                
+                Log.i(TAG, """
+                    ╔════════════════════════════════════════════════════════════╗
+                    ║  🦎 Amphibian Core Ready! (ToolNeuron + MediaPipe + OpenClaw) ║
+                    ╠════════════════════════════════════════════════════════════╣
+                    ║ Backend: ${backendName.padEnd(45)}║
+                    ║ Device Tier: ${caps.deviceTier.name.padEnd(41)}║
+                    ║ Model Set: ${modelSetName.padEnd(43)}║
+                    ║ OpenClaw: ${(if (openClawEnabled) "Enabled" else "Disabled").padEnd(44)}║
+                    ║ Services: $readyCount/$totalCount initialized                              ║
+                    ╠════════════════════════════════════════════════════════════╣
+                    ║ LLM: ${if (llmReady) "✅" else "❌"} | RAG: ${if (ragReady) "✅" else "❌"} | TTS: ${if (ttsReady) "✅" else "❌"} | Docs: ${if (docReady) "✅" else "❌"} | Vision: ${if (visionReady) "✅" else "❌"}  ║
+                    ╚════════════════════════════════════════════════════════════╝
+                """.trimIndent())
+                
+                if (llmReady) {
+                    val model = llmService.getCurrentModel() ?: "Unknown"
+                    updateNotification("Ready ($backendName) 🦎")
+                } else {
+                    Log.w(TAG, "LLM initialization failed - running without local AI")
+                    updateNotification("Ready (Limited) ⚠️")
+                }
+                
+                connectBridge() // suspends on delay(2000) for Node boot
+                
             } catch (e: Exception) {
                 Log.e(TAG, "Service startup failed", e)
                 updateNotification("Error: ${e.message}")
@@ -166,6 +283,13 @@ class AmphibianCoreService : Service() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to extract Node binary", e)
+            }
+        } else {
+            // Ensure executable if it already exists
+            try {
+                nodeBin.setExecutable(true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to set executable permission on existing binary", e)
             }
         }
         
@@ -239,7 +363,10 @@ class AmphibianCoreService : Service() {
         }
     }
 
-    private fun connectBridge() {
+    private suspend fun connectBridge() {
+        // Wait a moment for Node to boot
+        delay(2000)
+        
         val client = OkHttpClient.Builder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(30, TimeUnit.SECONDS)
@@ -380,19 +507,322 @@ class AmphibianCoreService : Service() {
      * Check if local LLM is ready
      */
     fun isLocalLLMReady(): Boolean = llmService.isReady()
+    
+    /**
+     * Get TPU capabilities
+     */
+    fun getTPUCapabilities(): TPUCapabilityService.TPUCapabilities {
+        return tpuService.detectCapabilities()
+    }
+    
+    /**
+     * Get LLM performance metrics
+     */
+    fun getLLMPerformanceMetrics(): LocalLLMService.PerformanceMetrics {
+        return llmService.getPerformanceMetrics()
+    }
+    
+    /**
+     * Get current model name
+     */
+    fun getCurrentModel(): String? = llmService.getCurrentModel()
+    
+    /**
+     * Get recommended model for this device
+     */
+    fun getRecommendedModel(): TPUCapabilityService.RecommendedModel {
+        return tpuService.getRecommendedModel()
+    }
+    
+    // ===== ToolNeuron Integration: TTS Methods =====
+    
+    /**
+     * Speak text using TTS
+     */
+    fun speak(text: String): String? {
+        return ttsService.speak(text)
+    }
+    
+    /**
+     * Speak text and wait for completion
+     */
+    suspend fun speakAndWait(text: String): Boolean {
+        return ttsService.speakAndWait(text)
+    }
+    
+    /**
+     * Stop TTS
+     */
+    fun stopSpeaking() {
+        ttsService.stop()
+    }
+    
+    /**
+     * Check if TTS is speaking
+     */
+    fun isSpeaking(): Boolean = ttsService.isSpeaking()
+    
+    /**
+     * Get TTS configuration
+     */
+    fun getTTSConfiguration(): TTSService.TTSConfiguration {
+        return ttsService.getConfiguration()
+    }
+    
+    /**
+     * Set TTS speech rate
+     */
+    fun setTTSSpeechRate(rate: Float) {
+        ttsService.setSpeechRate(rate)
+    }
+    
+    /**
+     * Enable/disable auto-speak for AI responses
+     */
+    fun setAutoSpeak(enabled: Boolean) {
+        ttsService.setAutoSpeak(enabled)
+    }
+    
+    // ===== ToolNeuron Integration: Document Processing Methods =====
+    
+    /**
+     * Parse a document for RAG
+     */
+    suspend fun parseDocument(filePath: String): DocumentParserService.ParseResult {
+        return documentParser.parseDocument(filePath)
+    }
+    
+    /**
+     * Parse a document from URI
+     */
+    suspend fun parseDocument(uri: Uri, fileName: String?): DocumentParserService.ParseResult {
+        return documentParser.parseDocument(uri, fileName)
+    }
+    
+    /**
+     * Get supported document extensions
+     */
+    fun getSupportedDocumentExtensions(): List<String> {
+        return documentParser.getSupportedExtensions()
+    }
+    
+    /**
+     * Check if document is supported
+     */
+    fun isDocumentSupported(fileName: String): Boolean {
+        return documentParser.isSupported(fileName)
+    }
+    
+    // ===== MediaPipe Integration: Vision Methods =====
+    
+    /**
+     * Detect objects in a bitmap
+     */
+    suspend fun detectObjects(bitmap: Bitmap): MediaPipeVisionService.VisionResult {
+        return visionService.detectObjects(bitmap)
+    }
+    
+    /**
+     * Detect faces in a bitmap
+     */
+    suspend fun detectFaces(bitmap: Bitmap): MediaPipeVisionService.VisionResult {
+        return visionService.detectFaces(bitmap)
+    }
+    
+    /**
+     * Track hands in a bitmap
+     */
+    suspend fun trackHands(bitmap: Bitmap): MediaPipeVisionService.VisionResult {
+        return visionService.trackHands(bitmap)
+    }
+    
+    /**
+     * Process image with all available vision tasks
+     */
+    suspend fun processImage(bitmap: Bitmap): Map<MediaPipeVisionService.VisionTask, MediaPipeVisionService.VisionResult> {
+        return visionService.processImage(bitmap)
+    }
+    
+    /**
+     * Get vision service status
+     */
+    fun getVisionServiceStatus(): MediaPipeVisionService.VisionServiceStatus {
+        return visionService.getStatus()
+    }
+    
+    // ===== RAG Methods =====
+    
+    /**
+     * Add memory to RAG
+     */
+    suspend fun addMemory(text: String): String {
+        return ragService.addMemory(text)
+    }
+    
+    /**
+     * Retrieve context from RAG
+     */
+    suspend fun retrieveContext(query: String, limit: Int = 3): String {
+        return ragService.retrieveContext(query, limit)
+    }
+    
+    /**
+     * Get RAG metrics
+     */
+    fun getRAGMetrics(): EmbeddingService.EmbeddingMetrics? {
+        return ragService.getEmbeddingMetrics()
+    }
+    
+    /**
+     * Check if using real embeddings
+     */
+    fun isUsingRealEmbeddings(): Boolean {
+        return ragService.isUsingRealEmbeddings()
+    }
+    
+    // ===== Service Status =====
+    
+    /**
+     * Get comprehensive service status
+     */
+    fun getServiceStatus(): ServiceStatus {
+        return ServiceStatus(
+            isConnected = isConnected,
+            llmReady = llmService.isReady(),
+            llmModel = llmService.getCurrentModel(),
+            ttsReady = ttsService.isReady.value,
+            visionStatus = visionService.getStatus(),
+            ragMemoryCount = ragService.getMemoryCount(),
+            ragUsingRealEmbeddings = ragService.isUsingRealEmbeddings(),
+            tpuCapabilities = tpuService.detectCapabilities(),
+            modelSetStatus = modelSetManager.getStatus()
+        )
+    }
+    
+    data class ServiceStatus(
+        val isConnected: Boolean,
+        val llmReady: Boolean,
+        val llmModel: String?,
+        val ttsReady: Boolean,
+        val visionStatus: MediaPipeVisionService.VisionServiceStatus,
+        val ragMemoryCount: Int,
+        val ragUsingRealEmbeddings: Boolean,
+        val tpuCapabilities: TPUCapabilityService.TPUCapabilities,
+        val modelSetStatus: ModelSetManager.ModelSetManagerStatus
+    )
+    
+    // ===== Model Set Management (OpenClaw Integration) =====
+    
+    /**
+     * Get current model set
+     */
+    fun getCurrentModelSet(): OptimizedModelSets.ModelSet? {
+        return modelSetManager.currentModelSet.value
+    }
+    
+    /**
+     * Load a specific model set
+     */
+    suspend fun loadModelSet(modelSetType: OptimizedModelSets.ModelSetType): Boolean {
+        val modelSet = when (modelSetType) {
+            OptimizedModelSets.ModelSetType.FLAGSHIP_FULL -> OptimizedModelSets.FLAGSHIP_FULL
+            OptimizedModelSets.ModelSetType.HIGH_PERFORMANCE -> OptimizedModelSets.HIGH_PERFORMANCE
+            OptimizedModelSets.ModelSetType.BALANCED -> OptimizedModelSets.BALANCED
+            OptimizedModelSets.ModelSetType.EFFICIENCY -> OptimizedModelSets.EFFICIENCY
+            OptimizedModelSets.ModelSetType.DISTRIBUTED -> OptimizedModelSets.DISTRIBUTED
+            OptimizedModelSets.ModelSetType.CUSTOM -> return false
+        }
+        return modelSetManager.loadModelSet(modelSet)
+    }
+    
+    /**
+     * Get best model for a specific task
+     */
+    fun getBestModelForTask(task: OptimizedModelSets.TaskType): OptimizedModelSets.ModelConfig? {
+        return modelSetManager.getBestModelForTask(task)
+    }
+    
+    /**
+     * Switch to optimal model for a task
+     */
+    suspend fun switchToTaskOptimalModel(task: OptimizedModelSets.TaskType): Boolean {
+        return modelSetManager.switchToTaskOptimalModel(task)
+    }
+    
+    /**
+     * Get all compatible models for this device
+     */
+    fun getCompatibleModels(): List<OptimizedModelSets.ModelConfig> {
+        return modelSetManager.getCompatibleModels()
+    }
+    
+    /**
+     * Get model set recommendations
+     */
+    fun getModelSetRecommendations(): List<ModelSetManager.ModelSetRecommendation> {
+        return modelSetManager.getModelSetRecommendations()
+    }
+    
+    /**
+     * Check if distributed inference is available
+     */
+    fun canUseDistributedInference(): Boolean {
+        return modelSetManager.canUseDistributedInference()
+    }
+    
+    /**
+     * Get OpenClaw configuration
+     */
+    fun getOpenClawConfig(): OptimizedModelSets.OpenClawConfig? {
+        return modelSetManager.getOpenClawConfig()
+    }
+    
+    /**
+     * Update OpenClaw status from bridge
+     */
+    fun updateOpenClawStatus(
+        isConnected: Boolean,
+        poolName: String?,
+        connectedPeers: Int,
+        availableTasks: Int
+    ) {
+        modelSetManager.updateOpenClawStatus(
+            ModelSetManager.OpenClawStatus(
+                isConnected = isConnected,
+                poolName = poolName,
+                connectedPeers = connectedPeers,
+                availableTasks = availableTasks,
+                canDistribute = connectedPeers >= (getOpenClawConfig()?.minPeersForDistributed ?: Int.MAX_VALUE)
+            )
+        )
+    }
+    
+    /**
+     * Get model set manager status
+     */
+    fun getModelSetManagerStatus(): ModelSetManager.ModelSetManagerStatus {
+        return modelSetManager.getStatus()
+    }
 
     override fun onDestroy() {
         super.onDestroy()
         scope.cancel()
         nodeProcess?.destroy()
         webSocket?.close(1000, "Service Destroyed")
+        
+        // Close all services
         llmService.close()
+        ragService.close()
+        ttsService.shutdown()
+        visionService.close()
+        modelSetManager.close()
         toolManager.destroy()
+        
         Log.d(TAG, "Amphibian Service Destroyed")
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        return LocalBinder()
+        return binder
     }
     
     companion object {
