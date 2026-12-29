@@ -213,8 +213,7 @@ class AmphibianCoreService : Service() {
                     updateNotification("Ready (Limited) ⚠️")
                 }
                 
-                delay(2000) // Give Node time to start
-                connectBridge()
+                connectBridge() // suspends on delay(2000) for Node boot
                 
             } catch (e: Exception) {
                 Log.e(TAG, "Service startup failed", e)
@@ -364,7 +363,10 @@ class AmphibianCoreService : Service() {
         }
     }
 
-    private fun connectBridge() {
+    private suspend fun connectBridge() {
+        // Wait a moment for Node to boot
+        delay(2000)
+        
         val client = OkHttpClient.Builder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(30, TimeUnit.SECONDS)
