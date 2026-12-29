@@ -61,6 +61,7 @@ class AmphibianCoreService : Service() {
     private var nodeProcess: Process? = null
     private var webSocket: WebSocket? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val binder = LocalBinder()
     
     // Core Services
     private lateinit var toolManager: AndroidToolManager
@@ -111,7 +112,6 @@ class AmphibianCoreService : Service() {
         
         // Initialize core services
         tpuService = TPUCapabilityService(this)
-        toolManager = AndroidToolManager(this)
         llmService = LocalLLMService(this)
         ragService = LocalRAGService(this)
         
@@ -123,7 +123,10 @@ class AmphibianCoreService : Service() {
         visionService = MediaPipeVisionService(this)
         
         // Initialize Model Set Manager for optimized AI model loading
-        modelSetManager = ModelSetManager(this)
+        modelSetManager = ModelSetManager(this, llmService)
+
+        // Initialize Tool Manager
+        toolManager = AndroidToolManager(this, llmService, ragService, modelSetManager)
         
         createNotificationChannel()
         
@@ -210,8 +213,7 @@ class AmphibianCoreService : Service() {
                     updateNotification("Ready (Limited) ⚠️")
                 }
                 
-                delay(2000) // Give Node time to start
-                connectBridge()
+                connectBridge() // suspends on delay(2000) for Node boot
                 
             } catch (e: Exception) {
                 Log.e(TAG, "Service startup failed", e)
@@ -281,6 +283,13 @@ class AmphibianCoreService : Service() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to extract Node binary", e)
+            }
+        } else {
+            // Ensure executable if it already exists
+            try {
+                nodeBin.setExecutable(true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to set executable permission on existing binary", e)
             }
         }
         
@@ -354,7 +363,10 @@ class AmphibianCoreService : Service() {
         }
     }
 
-    private fun connectBridge() {
+    private suspend fun connectBridge() {
+        // Wait a moment for Node to boot
+        delay(2000)
+        
         val client = OkHttpClient.Builder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(30, TimeUnit.SECONDS)
@@ -810,7 +822,7 @@ class AmphibianCoreService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        return LocalBinder()
+        return binder
     }
     
     companion object {

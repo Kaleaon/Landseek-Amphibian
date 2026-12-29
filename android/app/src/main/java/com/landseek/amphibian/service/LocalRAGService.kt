@@ -40,28 +40,35 @@ class LocalRAGService(private val context: Context) {
     private val memories = mutableListOf<MemoryChunk>()
     private val mindMap = mutableMapOf<String, GraphNode>()
 
-    suspend fun initialize(): Boolean = withContext(Dispatchers.IO) {
-        Log.d(TAG, "Initializing Local RAG with TPU support...")
+    suspend fun initialize(): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                Log.d(TAG, "Initializing Local RAG with TPU support...")
 
-        try {
-            // Initialize embedding service
-            embeddingService = EmbeddingService(context)
-            useRealEmbeddings = embeddingService?.initialize() == true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize EmbeddingService, falling back to mock embeddings", e)
-            embeddingService = null
-            useRealEmbeddings = false
+                // Initialize embedding service; fall back to mock embeddings on failure
+                try {
+                    embeddingService = EmbeddingService(context)
+                    useRealEmbeddings = embeddingService?.initialize() == true
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to initialize EmbeddingService, falling back to mock embeddings", e)
+                    embeddingService = null
+                    useRealEmbeddings = false
+                }
+
+                if (useRealEmbeddings) {
+                    Log.i(TAG, "✅ Using TPU-accelerated embeddings!")
+                } else {
+                    Log.w(TAG, "⚠️ Using fallback mock embeddings")
+                }
+
+                loadMemories()
+                loadMindMap()
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize RAG service", e)
+                false
+            }
         }
-
-        if (useRealEmbeddings) {
-            Log.i(TAG, "✅ Using TPU-accelerated embeddings!")
-        } else {
-            Log.w(TAG, "⚠️ Using fallback mock embeddings")
-        }
-
-        loadMemories()
-        loadMindMap()
-        true
     }
 
     suspend fun addMemory(text: String): String {

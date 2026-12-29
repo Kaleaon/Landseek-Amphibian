@@ -69,6 +69,8 @@ let useCollectiveForNextInference = false;
 const AmphibianHost = require('./mcp_host');
 const MultiBrainRouter = require('./brains/router');
 const LocalBrain = require('./brains/local_brain');
+const TPUBrain = require('./brains/tpu_brain');
+const AndroidInferenceServer = require('./mcp_servers/android_inference');
 const ConversationMemory = require('./brains/memory');
 
 // New Landseek Features
@@ -76,9 +78,14 @@ const { PersonalityManager } = require('./personalities');
 const { DocumentManager } = require('./documents');
 const { CommandProcessor } = require('./commands');
 const { P2PHost, P2PClient } = require('./p2p');
+const ModelManager = require('./model_manager');
 
 // Collective Mode
 const { CollectiveCoordinator, CollectiveBrain, CollectiveClient } = require('./collective');
+
+// Identity Module
+const { IdentityManager } = require('./identity/manager');
+const { handleIdentityRoutes } = require('./identity/routes');
 
 // Initialize Components with TPU optimization
 const host = new AmphibianHost();
@@ -87,21 +94,35 @@ const localBrain = new LocalBrain({
     model: TPU_MODEL
 });
 const router = new MultiBrainRouter(localBrain);
+let tpuBrain = null;
+let androidInferenceServer = null;
+function registerTPUBrain(bridgeCallback) {
+    if (!bridgeCallback || typeof bridgeCallback.inference !== 'function') return null;
+    tpuBrain = new TPUBrain(bridgeCallback);
+    androidInferenceServer = new AndroidInferenceServer(tpuBrain);
+    router.register('tpu', true);
+    console.log('🧠 Registered Local TPU Brain (Android inference bridge)');
+    return tpuBrain;
+}
 const memory = new ConversationMemory(50); // Extended memory for complex tasks
 
 // Initialize Landseek Features
 const personalities = new PersonalityManager(path.join(STORAGE_PATH, 'personalities.json'));
 const documents = new DocumentManager(path.join(STORAGE_PATH, 'documents'));
+const identityManager = new IdentityManager(path.join(STORAGE_PATH, 'identity'));
+
 const commandProcessor = new CommandProcessor({
     personalities,
     documents,
     localBrain,
-    memory
+    memory,
+    identityManager
 });
 
 // Load saved state
 personalities.load();
 documents.loadDocumentIndex();
+identityManager.load();
 
 // Android Bridge Callback (injected via JNI in production)
 let androidToolCallback = global.androidBridgeCallback || async function(toolName, args) {
@@ -116,42 +137,77 @@ let androidToolCallback = global.androidBridgeCallback || async function(toolNam
     };
 };
 
+// Initialize Model Manager
+const modelManager = new ModelManager(async (tool, args) => {
+    return androidToolCallback(tool, args);
+});
+
 // Start MCP Servers (Brain Modules)
 async function startBrains() {
     try {
-        console.log('🧠 Starting Amphibian Brain Modules...');
+        const brainConfigs = [
+            { name: 'jules', apiKey: process.env.JULES_API_KEY, adapter: './mcp_servers/jules_adapter.js' },
+            { name: 'stitch', apiKey: process.env.STITCH_API_KEY, adapter: './mcp_servers/stitch_adapter.js' },
+            { name: 'context7', apiKey: process.env.CONTEXT7_API_KEY, adapter: './mcp_servers/context7_adapter.js' }
+        ];
+
+        const filteredConfigs = brainConfigs.filter(config => config.apiKey);
+
+        const connections = filteredConfigs.map(config =>
+            host.connectStdioServer(config.name, 'node', [config.adapter])
+                .then(() => router.register(config.name, true))
+        );
+
+        const results = await Promise.allSettled(connections);
+
+        results.forEach((result, index) => {
+            const config = filteredConfigs[index];
+            if (result.status === 'rejected') {
+                console.error(`Failed to connect brain "${config.name}":`, result.reason);
+            }
+        });
         
+        // Connect Local Android System
+        console.log('🧠 Starting Amphibian Brain Modules...');
+
         // Register Local Brain (TPU/Ollama)
         router.register('local', true);
         console.log('✅ Local Brain (TPU) registered');
-        
-        // Connect Google Jules (Coding Agent)
-        if (process.env.JULES_API_KEY) {
+        registerTPUBrain(global.androidBridgeCallback);
+
+        // Load MCP servers from mcp.json config
+        const mcpResult = await host.connectFromConfig();
+
+        // Register connected MCP servers with the router
+        for (const [name] of host.clients) {
+            router.register(name, true);
+        }
+
+        // Also support legacy env var approach for Jules/Stitch/Context7
+        if (process.env.JULES_API_KEY && !host.clients.has('jules')) {
             await host.connectStdioServer('jules', 'node', ['./mcp_servers/jules_adapter.js']);
             router.register('jules', true);
             console.log('✅ Jules (Coding Agent) connected');
         }
-        
-        // Connect Google Stitch (UI Designer)
-        if (process.env.STITCH_API_KEY) {
+
+        if (process.env.STITCH_API_KEY && !host.clients.has('stitch')) {
             await host.connectStdioServer('stitch', 'node', ['./mcp_servers/stitch_adapter.js']);
             router.register('stitch', true);
             console.log('✅ Stitch (UI Designer) connected');
         }
-        
-        // Connect Context7 (Memory/RAG)
-        if (process.env.CONTEXT7_API_KEY) {
+
+        if (process.env.CONTEXT7_API_KEY && !host.clients.has('context7')) {
             await host.connectStdioServer('context7', 'node', ['./mcp_servers/context7_adapter.js']);
             router.register('context7', true);
             console.log('✅ Context7 (Memory) connected');
         }
-        
+
         // Connect Local Android System Tools
         const AndroidSystemServer = require('./android_mcp');
         const androidServer = new AndroidSystemServer(androidToolCallback);
         router.register('android', true);
         console.log('✅ Android System Tools connected');
-        
+
         console.log('🦎 All Brain Modules Connected! Amphibian ready.');
     } catch (e) {
         console.error('❌ Failed to connect brains:', e);
@@ -161,6 +217,7 @@ async function startBrains() {
 // Set Android Bridge Callback (called from JNI)
 global.setAndroidBridgeCallback = function(callback) {
     androidToolCallback = callback;
+    if (!tpuBrain) registerTPUBrain(callback);
     console.log('📱 Android Bridge Callback registered');
 };
 
@@ -240,6 +297,22 @@ const agent = {
                     } else {
                         // Fallback to local
                         onLog('⚠️ Collective not available, using local brain...', 'info');
+                        const messages = memory.getHistory();
+                        const response = await localBrain.chat(messages);
+                        resultText = response.content || "I apologize, I couldn't generate a response.";
+                    }
+                    break;
+
+                case 'tpu':
+                    // Android native TPU inference via the JNI bridge;
+                    // fall back to the local Ollama brain when unconnected.
+                    if (tpuBrain) {
+                        onLog('💭 Thinking with Android TPU...', 'info');
+                        const tpuMessages = memory.getHistory();
+                        const tpuResponse = await tpuBrain.chat(tpuMessages);
+                        resultText = tpuResponse.content || "I apologize, I couldn't generate a response.";
+                    } else {
+                        onLog('⚠️ TPU bridge not connected, using local brain...', 'info');
                         const messages = memory.getHistory();
                         const response = await localBrain.chat(messages);
                         resultText = response.content || "I apologize, I couldn't generate a response.";
@@ -417,7 +490,12 @@ async function streamCollectiveResponse(task, onLog) {
 }
 
 // Start Server
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
+    // Try to handle identity routes first
+    if (await handleIdentityRoutes(req, res, identityManager)) {
+        return;
+    }
+
     res.writeHead(200);
     res.end('Amphibian Bridge Active 🐸');
 });
@@ -596,6 +674,41 @@ async function handleCommandAction(action, data) {
         case 'recall':
             const recallResult = await androidToolCallback('recall', { query: data.query });
             send(EVENTS.COMMAND_RESULT, { message: recallResult.output || 'No memories found.' });
+            break;
+
+        case 'list_models':
+            try {
+                const list = await modelManager.listModels();
+                let msg = "**Available Models:**\n";
+                list.available.forEach(m => {
+                    const status = m.installed ? "✅ Installed" : (m.isDownloading ? `⬇️ ${m.progress}%` : "☁️ Cloud");
+                    const size = m.size ? formatSize(m.size) : 'Unknown size';
+                    msg += `- **${m.name}** (${m.id})\n  ${status} | ${size}\n  Filename: \`${m.filename}\`\n`;
+                });
+                send(EVENTS.COMMAND_RESULT, { message: msg });
+            } catch (e) {
+                send(EVENTS.ERROR, { message: `Failed to list models: ${e.message}` });
+            }
+            break;
+
+        case 'download_model':
+            send(EVENTS.COMMAND_RESULT, { message: `⬇️ Starting download for ${data.modelId}...` });
+            modelManager.downloadModel(data.modelId, (progress) => {
+                 // Optional: Send progress updates if needed, but might spam
+            }).then(() => {
+                 send(EVENTS.COMMAND_RESULT, { message: `✅ Download complete for ${data.modelId}` });
+            }).catch(e => {
+                 send(EVENTS.ERROR, { message: `Download failed: ${e.message}` });
+            });
+            break;
+
+        case 'switch_model':
+            try {
+                const res = await modelManager.switchModel(data.modelName);
+                send(EVENTS.COMMAND_RESULT, { message: res.success ? `✅ Switched to ${data.modelName}` : `❌ Failed: ${res.output}` });
+            } catch (e) {
+                send(EVENTS.ERROR, { message: `Switch failed: ${e.message}` });
+            }
             break;
             
         // ============================================
@@ -1054,3 +1167,11 @@ server.listen(PORT, '127.0.0.1', () => {
     console.log(`🐸 Amphibian Bridge listening on 127.0.0.1:${PORT}`);
     console.log(`🎭 ${personalities.getActive().length} AI personalities active`);
 });
+
+function formatSize(bytes) {
+    if (bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+}

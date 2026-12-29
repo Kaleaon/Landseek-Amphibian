@@ -78,6 +78,7 @@ fun AmphibianApp(service: AmphibianCoreService?) {
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         // Header
+        @OptIn(ExperimentalMaterial3Api::class)
         TopAppBar(
             title = { Text("Landseek Amphibian") },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -90,7 +91,7 @@ fun AmphibianApp(service: AmphibianCoreService?) {
             modifier = Modifier.weight(1f).padding(8.dp),
             reverseLayout = true
         ) {
-            items(messages.reversed()) { msg ->
+            items(messages.asReversed()) { msg ->
                 ChatBubble(msg)
             }
         }

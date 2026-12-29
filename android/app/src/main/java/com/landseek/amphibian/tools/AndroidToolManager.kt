@@ -2,6 +2,8 @@ package com.landseek.amphibian.tools
 
 import android.content.Context
 import android.content.Intent
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.telephony.SmsManager
 import android.util.Log
@@ -16,7 +18,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import com.landseek.amphibian.service.LocalLLMService
 import com.landseek.amphibian.service.LocalRAGService
+import com.landseek.amphibian.service.ModelSetManager
+import com.landseek.amphibian.service.OptimizedModelSets
 import com.landseek.amphibian.service.P2PSyncService
+import org.json.JSONArray
 
 /**
  * AndroidToolManager
@@ -24,7 +29,12 @@ import com.landseek.amphibian.service.P2PSyncService
  * Exposes Android system capabilities as executable tools for the Agent.
  * Handles permission checks and native API calls.
  */
-class AndroidToolManager(private val context: Context) {
+class AndroidToolManager(
+    private val context: Context,
+    private val llmService: LocalLLMService,
+    private val ragService: LocalRAGService,
+    private val modelSetManager: ModelSetManager
+) {
 
     private val TAG = "AmphibianTools"
     
@@ -33,14 +43,11 @@ class AndroidToolManager(private val context: Context) {
 
     data class ToolResult(val success: Boolean, val output: String)
 
-    private val llmService = LocalLLMService(context)
-    private val ragService = LocalRAGService(context)
     private val syncService = P2PSyncService(context, ragService)
     
     init {
         scope.launch { 
-            ragService.initialize() 
-            llmService.initialize()
+            // Services are initialized by AmphibianCoreService
             syncService.startServer() // Start listening for peers
         }
     }
@@ -58,6 +65,9 @@ class AndroidToolManager(private val context: Context) {
                 "recall" -> recall(args.getString("query"))
                 "inference" -> runInference(args.getString("prompt"))
                 "sync_peer" -> syncPeer(args.getString("ip"))
+                "list_models" -> listModels()
+                "load_model" -> loadModel(args.getString("model"))
+                "rescan_models" -> rescanModels()
                 else -> ToolResult(false, "Unknown tool: $name")
             }
         } catch (e: Exception) {
@@ -104,8 +114,31 @@ class AndroidToolManager(private val context: Context) {
     }
 
     private fun getLocation(): ToolResult {
-        // Placeholder for FusedLocationProvider implementation
-        return ToolResult(true, "Lat: 37.7749, Long: -122.4194 (Mock)")
+        return try {
+            val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            // Try GPS first, then Network provider
+            val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            var bestLocation: Location? = null
+            for (provider in providers) {
+                if (!locationManager.isProviderEnabled(provider)) continue
+                try {
+                    @Suppress("MissingPermission")
+                    val location = locationManager.getLastKnownLocation(provider)
+                    if (location != null && (bestLocation == null || location.accuracy < bestLocation!!.accuracy)) {
+                        bestLocation = location
+                    }
+                } catch (_: SecurityException) {
+                    // Permission not granted for this provider
+                }
+            }
+            if (bestLocation != null) {
+                ToolResult(true, "Lat: ${bestLocation.latitude}, Long: ${bestLocation.longitude}")
+            } else {
+                ToolResult(false, "Location unavailable. Ensure location permissions are granted and location services are enabled.")
+            }
+        } catch (e: Exception) {
+            ToolResult(false, "Failed to get location: ${e.message}")
+        }
     }
 
     private fun openUrl(url: String): ToolResult {
@@ -150,12 +183,53 @@ class AndroidToolManager(private val context: Context) {
         return ToolResult(true, response)
     }
     
+    private fun listModels(): ToolResult {
+        val status = modelSetManager.getStatus()
+        val json = JSONObject()
+        json.put("current_model", status.currentModelSet)
+        json.put("available_models", JSONArray(status.availableModels))
+        json.put("loaded_models", JSONArray(status.loadedModels))
+        return ToolResult(true, json.toString())
+    }
+
+    private fun loadModel(modelName: String): ToolResult {
+        val modelFile = File(context.filesDir, "models/$modelName")
+        val size = if (modelFile.exists()) modelFile.length() else 0L
+
+        val config = OptimizedModelSets.ModelConfig(
+            name = modelName,
+            filename = modelName,
+            sizeBytes = size,
+            priority = 0,
+            quantization = "unknown",
+            minRamMB = 4000,
+            supportedBackends = listOf("cpu"),
+            supportedTasks = listOf(OptimizedModelSets.TaskType.GENERAL_CHAT),
+            maxContextLength = 2048,
+            recommendedTemperature = 0.7f,
+            recommendedTopK = 40,
+            supportsStreaming = true,
+            supportsOpenClaw = false
+        )
+
+        val result = runBlocking { modelSetManager.loadModel(config) }
+        return when (result) {
+            is ModelSetManager.LoadResult.Success -> ToolResult(true, "Loaded ${result.modelName}")
+            is ModelSetManager.LoadResult.Error -> ToolResult(false, result.error)
+            is ModelSetManager.LoadResult.NotFound -> ToolResult(false, "Model not found. Download from: ${result.downloadUrl}")
+        }
+    }
+
+    private fun rescanModels(): ToolResult {
+        modelSetManager.scanAvailableModels()
+        return ToolResult(true, "Models rescanned")
+    }
+
     /**
      * Cleanup resources when manager is destroyed
      */
     fun destroy() {
         scope.cancel()
-        llmService.close()
-        ragService.close()
+        // Services are closed by AmphibianCoreService
     }
 }
