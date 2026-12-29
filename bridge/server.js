@@ -69,6 +69,8 @@ let useCollectiveForNextInference = false;
 const AmphibianHost = require('./mcp_host');
 const MultiBrainRouter = require('./brains/router');
 const LocalBrain = require('./brains/local_brain');
+const TPUBrain = require('./brains/tpu_brain');
+const AndroidInferenceServer = require('./mcp_servers/android_inference');
 const ConversationMemory = require('./brains/memory');
 
 // New Landseek Features
@@ -92,6 +94,16 @@ const localBrain = new LocalBrain({
     model: TPU_MODEL
 });
 const router = new MultiBrainRouter(localBrain);
+let tpuBrain = null;
+let androidInferenceServer = null;
+function registerTPUBrain(bridgeCallback) {
+    if (!bridgeCallback || typeof bridgeCallback.inference !== 'function') return null;
+    tpuBrain = new TPUBrain(bridgeCallback);
+    androidInferenceServer = new AndroidInferenceServer(tpuBrain);
+    router.register('tpu', true);
+    console.log('🧠 Registered Local TPU Brain (Android inference bridge)');
+    return tpuBrain;
+}
 const memory = new ConversationMemory(50); // Extended memory for complex tasks
 
 // Initialize Landseek Features
@@ -161,6 +173,7 @@ async function startBrains() {
         // Register Local Brain (TPU/Ollama)
         router.register('local', true);
         console.log('✅ Local Brain (TPU) registered');
+        registerTPUBrain(global.androidBridgeCallback);
 
         // Load MCP servers from mcp.json config
         const mcpResult = await host.connectFromConfig();
@@ -204,6 +217,7 @@ async function startBrains() {
 // Set Android Bridge Callback (called from JNI)
 global.setAndroidBridgeCallback = function(callback) {
     androidToolCallback = callback;
+    if (!tpuBrain) registerTPUBrain(callback);
     console.log('📱 Android Bridge Callback registered');
 };
 
@@ -283,6 +297,22 @@ const agent = {
                     } else {
                         // Fallback to local
                         onLog('⚠️ Collective not available, using local brain...', 'info');
+                        const messages = memory.getHistory();
+                        const response = await localBrain.chat(messages);
+                        resultText = response.content || "I apologize, I couldn't generate a response.";
+                    }
+                    break;
+
+                case 'tpu':
+                    // Android native TPU inference via the JNI bridge;
+                    // fall back to the local Ollama brain when unconnected.
+                    if (tpuBrain) {
+                        onLog('💭 Thinking with Android TPU...', 'info');
+                        const tpuMessages = memory.getHistory();
+                        const tpuResponse = await tpuBrain.chat(tpuMessages);
+                        resultText = tpuResponse.content || "I apologize, I couldn't generate a response.";
+                    } else {
+                        onLog('⚠️ TPU bridge not connected, using local brain...', 'info');
                         const messages = memory.getHistory();
                         const response = await localBrain.chat(messages);
                         resultText = response.content || "I apologize, I couldn't generate a response.";

@@ -183,6 +183,7 @@ class AmphibianHost {
             return result;
         } catch (error) {
             console.error(`❌ MCP Tool Call Error (${serverName}:${toolName}):`, error.message);
+            // Return a standard error response so the agent sees the failure
             return {
                 content: [{
                     type: "text",
