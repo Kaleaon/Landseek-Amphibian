@@ -56,16 +56,20 @@ TEMP_DIR=$(mktemp -d)
 # Use -f to fail on HTTP errors (like 404)
 if curl -f -L --connect-timeout 10 -o "$TEMP_DIR/node.tar.gz" "$DOWNLOAD_URL" 2>/dev/null; then
     echo "✅ Download complete. Extracting..."
-    tar -xzf "$TEMP_DIR/node.tar.gz" -C "$TEMP_DIR"
-    
-    # Find and copy the node binary
-    NODE_BIN=$(find "$TEMP_DIR" -name "node" -type f | head -1)
-    if [ -n "$NODE_BIN" ]; then
-        cp "$NODE_BIN" "$TARGET_DIR/node"
-        chmod +x "$TARGET_DIR/node"
-        echo "✅ Node.js binary installed at $TARGET_DIR/node"
+    if tar -xzf "$TEMP_DIR/node.tar.gz" -C "$TEMP_DIR" 2>/dev/null; then
+        # Find and copy the node binary
+        NODE_BIN=$(find "$TEMP_DIR" -name "node" -type f | head -1)
+        if [ -n "$NODE_BIN" ]; then
+            cp "$NODE_BIN" "$TARGET_DIR/node"
+            chmod +x "$TARGET_DIR/node"
+            echo "✅ Node.js binary installed at $TARGET_DIR/node"
+        else
+            echo "⚠️  Could not find node binary in archive"
+            create_placeholder
+        fi
     else
-        echo "⚠️  Could not find node binary in archive"
+        echo "⚠️  Failed to extract archive (possibly invalid or corrupted)"
+        echo "   Creating placeholder for development..."
         create_placeholder
     fi
     
