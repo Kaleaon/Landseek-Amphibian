@@ -402,14 +402,17 @@ class EmbeddingService(private val context: Context) {
         val dim = sequenceOutput[0].size
         val result = FloatArray(dim)
         
-        for (i in 0 until validLength.coerceAtMost(sequenceOutput.size)) {
+        val limit = validLength.coerceAtMost(sequenceOutput.size)
+        for (i in 0 until limit) {
+            val row = sequenceOutput[i]
             for (j in 0 until dim) {
-                result.set(j, result.get(j) + sequenceOutput[i][j])
+                result[j] = result[j] + row[j]
             }
         }
         
+        val divisor = validLength.toFloat()
         for (j in 0 until dim) {
-            result.set(j, result.get(j) / validLength.toFloat())
+            result[j] = result[j] / divisor
         }
         
         return result
@@ -496,7 +499,8 @@ class EmbeddingService(private val context: Context) {
             for (i in vec.indices) {
                 val bit = (hash shr (i % 32)) and 1
                 val sign = if ((hash shr ((i + wordIdx) % 32)) and 1 == 1) 1f else -1f
-                vec[i] += bit.toFloat() * sign * (1f / (wordIdx + 1))
+                val value = vec[i] + bit.toFloat() * sign * (1f / (wordIdx + 1))
+                vec[i] = value
             }
         }
         

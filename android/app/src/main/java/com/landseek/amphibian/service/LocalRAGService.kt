@@ -45,9 +45,15 @@ class LocalRAGService(private val context: Context) {
             try {
                 Log.d(TAG, "Initializing Local RAG with TPU support...")
 
-                // Initialize embedding service
-                embeddingService = EmbeddingService(context)
-                useRealEmbeddings = embeddingService?.initialize() == true
+                // Initialize embedding service; fall back to mock embeddings on failure
+                try {
+                    embeddingService = EmbeddingService(context)
+                    useRealEmbeddings = embeddingService?.initialize() == true
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to initialize EmbeddingService, falling back to mock embeddings", e)
+                    embeddingService = null
+                    useRealEmbeddings = false
+                }
 
                 if (useRealEmbeddings) {
                     Log.i(TAG, "✅ Using TPU-accelerated embeddings!")
