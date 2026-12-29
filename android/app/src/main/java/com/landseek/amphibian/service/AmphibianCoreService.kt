@@ -61,6 +61,7 @@ class AmphibianCoreService : Service() {
     private var nodeProcess: Process? = null
     private var webSocket: WebSocket? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val binder = LocalBinder()
     
     // Core Services
     private lateinit var toolManager: AndroidToolManager
@@ -819,7 +820,7 @@ class AmphibianCoreService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        return LocalBinder()
+        return binder
     }
     
     companion object {
